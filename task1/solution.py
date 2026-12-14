@@ -1,53 +1,59 @@
-"""Task 1: Rebuild the Word.
-
-Each rule "X>Y" means X is immediately followed by Y. Every letter appears once,
-so the rules must form ONE simple chain: each letter has at most one successor and
-at most one predecessor, there is exactly one head (no predecessor), and walking
-from the head visits every letter (otherwise there is a cycle or several words).
-
-Time: O(n) in rules (+ O(26) for the walk). Space: O(26).
-"""
-
-IMPOSSIBLE = "IMPOSSIBLE"
-
-
-def _is_upper(c: str) -> bool:
-    return "A" <= c <= "Z"
-
+# Task 1: Rebuild the Word
+#
+# Each rule such as "P>E" means: the letter P comes immediately before E.
+# Approach: read all the rules, find the first letter of the word,
+# then follow the chain of letters from there to rebuild the word.
 
 def solution(rules):
-    nxt = {}    # letter -> its successor
-    prev = {}   # letter -> its predecessor
-    letters = set()
+    next_letter = {}       # maps a letter to the letter that comes right after it
+    previous_letter = {}   # maps a letter to the letter that comes right before it
+    all_letters = set()    # every distinct letter found in the rules
 
+    # STEP 1: read every rule and check it for contradictions
     for rule in rules:
-        if not isinstance(rule, str):
-            return IMPOSSIBLE
-        rule = rule.strip()
-        if len(rule) != 3 or rule[1] != ">" or not (_is_upper(rule[0]) and _is_upper(rule[2])):
-            return IMPOSSIBLE  # malformed rule
-        a, b = rule[0], rule[2]
-        if a == b:
-            return IMPOSSIBLE  # a letter can't follow itself (each letter appears once)
-        if nxt.setdefault(a, b) != b:
-            return IMPOSSIBLE  # a has two different successors
-        if prev.setdefault(b, a) != a:
-            return IMPOSSIBLE  # b has two different predecessors
-        letters.add(a)
-        letters.add(b)
+        # a valid rule has exactly 3 characters, with ">" in the middle
+        if len(rule) != 3 or rule[1] != ">":
+            return "IMPOSSIBLE"
 
-    if not letters:
-        return IMPOSSIBLE  # no rules -> no unique word
+        first = rule[0]    # the letter that comes first
+        second = rule[2]   # the letter that comes right after it
 
-    heads = [c for c in letters if c not in prev]
-    if len(heads) != 1:
-        return IMPOSSIBLE  # 0 heads = pure cycle, >1 heads = separate words
+        # "first" already has a different letter after it (e.g. A>B and A>C)
+        if first in next_letter and next_letter[first] != second:
+            return "IMPOSSIBLE"
 
-    word = []
-    cur = heads[0]
-    while cur is not None:
-        word.append(cur)
-        cur = nxt.get(cur)
+        # "second" already has a different letter before it (e.g. A>C and B>C)
+        if second in previous_letter and previous_letter[second] != first:
+            return "IMPOSSIBLE"
 
-    # If something is left over, it's a disconnected cycle (e.g. A>B, C>D, D>C)
-    return "".join(word) if len(word) == len(letters) else IMPOSSIBLE
+        # the rule is consistent, so store it
+        next_letter[first] = second
+        previous_letter[second] = first
+        all_letters.add(first)
+        all_letters.add(second)
+
+    # STEP 2: find the first letter of the word (the one with no letter before it)
+    start_letters = []
+    for letter in all_letters:
+        if letter not in previous_letter:
+            start_letters.append(letter)
+
+    # there must be exactly one start letter
+    # (none = the rules form a cycle, more than one = several separate words)
+    if len(start_letters) != 1:
+        return "IMPOSSIBLE"
+
+    # STEP 3: start at the first letter and follow the chain to build the word
+    word = ""
+    current = start_letters[0]
+    while True:
+        word = word + current                  # add this letter to the word
+        if current not in next_letter:
+            break                              # no letter after it: the word is complete
+        current = next_letter[current]         # move on to the next letter
+
+    # STEP 4: the word must contain every letter from the rules
+    if len(word) != len(all_letters):
+        return "IMPOSSIBLE"                    # some letters belong to a separate chain
+
+    return word

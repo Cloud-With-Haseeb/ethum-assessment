@@ -1,197 +1,150 @@
+# Task 3: Messy Contact Data Pipeline
+# Usage:  python pipeline.py contacts.csv
+#
+# Approach: read the file one row at a time. For each row:
+#   1. clean it (trim spaces, lowercase the email, Title Case the name)
+#   2. validate it; invalid rows go to rejected.csv with a reason
+#   3. valid rows are stored in a dictionary keyed by email;
+#      if the email is already stored, the two rows are merged
 
-"""Task 3: Messy contact data pipeline.
-
-Usage: python pipeline.py contacts.csv [--out-dir DIR]
-Writes clean.csv and rejected.csv.
-
-Design: stream the input row by row; every row is validated inside its own try/except
-so a bad row is rejected instead of crashing the run. Valid rows are merged by email:
-older rows are applied first, newer rows overwrite field by field, but an EMPTY field
-in a newer row never overwrites an existing value.
-"""
-import argparse
 import csv
-import os
-import re
 import sys
 from datetime import datetime
-from pathlib import Path
-
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")  # exactly one @, dot in domain, no spaces
-CLEAN_COLUMNS = ["full_name", "email", "domain", "company", "updated_at"]
-MERGE_FIELDS = ["full_name", "company", "updated_at"]
 
 
-# ---------- normalization / validation ----------
-def clean_text(value):
-    """Trim and collapse inner whitespace. None -> ''."""
-    return " ".join((value or "").split())
+# ---------- cleaning ----------
+def clean_spaces(text):
+    if text is None:                  # a missing value becomes an empty string
+        return ""
+    return " ".join(text.split())     # removes extra spaces at the start, end and middle
 
 
-def normalize_name(value):
-    return clean_text(value).title()
+def clean_name(text):
+    return clean_spaces(text).title()     # "john SMITH" -> "John Smith"
 
 
-def normalize_email(value):
-    return clean_text(value).lower()
+def clean_email(text):
+    return clean_spaces(text).lower()
 
 
+# ---------- validation ----------
 def is_valid_email(email):
-    return bool(EMAIL_RE.match(email))
+    if " " in email:
+        return False
+    if email.count("@") != 1:         # "sara@@globex.io" has two @ signs
+        return False
+    name, domain = email.split("@")
+    if name == "":
+        return False
+    if "." not in domain:             # "tom.hardy@gmail" has no dot in the domain
+        return False
+    if domain.startswith(".") or domain.endswith("."):
+        return False
+    return True
 
 
-def parse_date(value):
-    """Return a normalised YYYY-MM-DD string, or None if invalid."""
+def fix_date(text):
+    # returns the date as YYYY-MM-DD, or None if it is not a real date
     try:
-        return datetime.strptime(value, "%Y-%m-%d").strftime("%Y-%m-%d")
-    except (ValueError, TypeError):
+        date = datetime.strptime(text, "%Y-%m-%d")
+        return date.strftime("%Y-%m-%d")
+    except ValueError:
         return None
 
 
-def process_row(raw):
-    """Return ('ok', record) or ('rejected', reason)."""
-    email = normalize_email(raw.get("email"))
-    if not email:
-        return "rejected", "missing_email"
+def check_row(row):
+    # returns (clean_row, None) for a valid row, or (None, reason) for an invalid one
+    email = clean_email(row.get("email"))
+    if email == "":
+        return None, "missing_email"
     if not is_valid_email(email):
-        return "rejected", "invalid_email"
+        return None, "invalid_email"
 
-    date = parse_date(clean_text(raw.get("updated_at")))
+    date = fix_date(clean_spaces(row.get("updated_at")))
     if date is None:
-        return "rejected", "invalid_date"
+        return None, "invalid_date"
 
-    return "ok", {
-        "full_name": normalize_name(raw.get("full_name")),
+    clean_row = {
+        "full_name": clean_name(row.get("full_name")),
         "email": email,
-        "company": clean_text(raw.get("company")),
+        "company": clean_spaces(row.get("company")),
         "updated_at": date,
     }
+    return clean_row, None
 
 
-# ---------- merge ----------
-def merge_records(records):
-    """Newest wins; empty newer fields retain older values.
-    Ties on date: later row in the file wins (stable sort).
-    """
-    merged = {}
+# ---------- merging two rows that have the same email ----------
+def merge_two(old_row, new_row):
+    # the row with the more recent date is "newer"
+    # (if the dates are equal, the row that came later in the file wins)
+    if new_row["updated_at"] >= old_row["updated_at"]:
+        newer = new_row
+        older = old_row
+    else:
+        newer = old_row
+        older = new_row
 
-    for rec in sorted(records, key=lambda r: r["updated_at"]):
-        for field in MERGE_FIELDS:
-            if rec[field]:
-                merged[field] = rec[field]
-            else:
-                merged.setdefault(field, "")
-
-        merged["email"] = rec["email"]
-
+    merged = {"email": newer["email"], "updated_at": newer["updated_at"]}
+    for field in ["full_name", "company"]:
+        if newer[field] != "":
+            merged[field] = newer[field]      # the newer value wins
+        else:
+            merged[field] = older[field]      # newer is empty: fill from the older row
     return merged
 
 
-def build_clean_row(merged):
-    return {
-        "full_name": merged["full_name"],
-        "email": merged["email"],
-        "domain": merged["email"].split("@", 1)[1],
-        "company": merged["company"],
-        "updated_at": merged["updated_at"],
-    }
+# ---------- the whole job ----------
+def run(input_file, output_folder="."):
+    people = {}      # maps email to the merged row for that email
+    rejected = []    # list of {"id": ..., "reason": ...}
 
-
-# ---------- orchestration ----------
-def iter_rows(reader):
-    """Yield (row, error). A csv.Error on one line must not stop the run."""
-    while True:
-        try:
-            yield next(reader), None
-        except StopIteration:
-            return
-        except csv.Error as exc:
-            yield None, (reader.line_num, exc)
-
-
-def run_pipeline(rows):
-    """rows: iterable of (row_dict_or_None, error_or_None).
-    Returns (clean, rejected).
-    """
-    by_email = {}
-    rejected = []
-
-    for raw, err in rows:
-        if err is not None:
-            rejected.append({"id": f"line{err[0]}", "reason": "invalid_email"})
-            continue
-
-        row_id = clean_text(raw.get("id")) if isinstance(raw, dict) else ""
-
-        try:
-            status, result = process_row(raw)
-        except Exception:
-            status, result = "rejected", "invalid_email"
-
-        if status == "ok":
-            by_email.setdefault(result["email"], []).append(result)
-        else:
-            rejected.append({"id": row_id, "reason": result})
-
-    clean = [
-        build_clean_row(merge_records(records))
-        for records in by_email.values()
-    ]
-
-    return clean, rejected
-
-
-def write_csv(path, columns, rows):
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=columns)
-        writer.writeheader()
-        writer.writerows(rows)
-
-
-# ---------- entry point ----------
-def main(argv=None):
-    ap = argparse.ArgumentParser(description="Clean a messy contacts CSV.")
-    ap.add_argument("input")
-    ap.add_argument("--out-dir", default=".")
-    args = ap.parse_args(argv)
-
-    # Resolve relative input paths from the current directory first.
-    # If not found, resolve them relative to this script's directory.
-    input_path = Path(args.input)
-
-    if not input_path.is_absolute() and not input_path.exists():
-        input_path = Path(__file__).resolve().parent / input_path
-
-    with open(input_path, newline="", encoding="utf-8-sig") as f:
+    with open(input_file, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
 
-        if reader.fieldnames:
-            reader.fieldnames = [
-                clean_text(header).lower()
-                for header in reader.fieldnames
-            ]
+        # clean the column names too (e.g. " Email " becomes "email")
+        if reader.fieldnames is not None:
+            reader.fieldnames = [clean_spaces(name).lower() for name in reader.fieldnames]
 
-        clean, rejected = run_pipeline(iter_rows(reader))
+        for row in reader:
+            row_id = clean_spaces(row.get("id"))
+            try:
+                clean_row, reason = check_row(row)
+            except Exception:
+                # a badly broken row must never crash the program
+                rejected.append({"id": row_id, "reason": "invalid_email"})
+                continue
 
-    os.makedirs(args.out_dir, exist_ok=True)
+            if reason is not None:
+                rejected.append({"id": row_id, "reason": reason})
+                continue
 
-    write_csv(
-        os.path.join(args.out_dir, "clean.csv"),
-        CLEAN_COLUMNS,
-        clean,
-    )
+            email = clean_row["email"]
+            if email in people:
+                people[email] = merge_two(people[email], clean_row)
+            else:
+                people[email] = clean_row
 
-    write_csv(
-        os.path.join(args.out_dir, "rejected.csv"),
-        ["id", "reason"],
-        rejected,
-    )
+    # write clean.csv
+    with open(output_folder + "/clean.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["full_name", "email", "domain", "company", "updated_at"])
+        for person in people.values():
+            domain = person["email"].split("@")[1]
+            writer.writerow([person["full_name"], person["email"], domain,
+                             person["company"], person["updated_at"]])
 
-    print(
-        f"clean: {len(clean)}  rejected: {len(rejected)}",
-        file=sys.stderr,
-    )
+    # write rejected.csv
+    with open(output_folder + "/rejected.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["id", "reason"])
+        for item in rejected:
+            writer.writerow([item["id"], item["reason"]])
+
+    print("clean rows:", len(people), " rejected rows:", len(rejected))
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) < 2:
+        print("Usage: python pipeline.py contacts.csv")
+    else:
+        run(sys.argv[1])

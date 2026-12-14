@@ -1,37 +1,57 @@
-"""Task 2: Sliding-window API rate limiter.
+# Task 2: API Rate Limiter
+#
+# A request at time t is accepted if fewer than N accepted requests
+# happened in the window (t - W, t]. Otherwise it is rejected.
+# Rejected requests are NOT remembered, so they never count toward the limit.
+#
+# For each client we keep a deque of the times of their accepted requests.
+# A deque is a list that is fast to remove from at the front.
+# Requests arrive in time order, so the oldest times are always at the front.
 
-A request at time t is accepted if fewer than N *accepted* requests lie in (t-W, t].
-Rejected requests are never stored, so they don't count toward the limit.
-
-Per client we keep a deque of accepted timestamps. Timestamps arrive sorted, so the
-oldest are always at the left: evict while dq[0] <= t - W. Each timestamp is appended
-once and popped at most once -> O(n) total (amortised O(1) per request).
-"""
 from collections import deque
 
 
-def _allow(dq: deque, t, N, W) -> bool:
-    cutoff = t - W
-    while dq and dq[0] <= cutoff:  # outside the window (t-W, t]
-        dq.popleft()
-    if len(dq) < N:
-        dq.append(t)
+def is_allowed(accepted_times, t, N, W):
+    # 1) remove old requests: any time <= t - W is outside the window
+    while len(accepted_times) > 0 and accepted_times[0] <= t - W:
+        accepted_times.popleft()
+
+    # 2) if the window still has room, accept the request and remember its time
+    if len(accepted_times) < N:
+        accepted_times.append(t)
         return True
+
+    # 3) the window is full: reject the request (and do not remember it)
     return False
 
 
+# Part A: one stream of requests
 def rejected(timestamps, N, W):
-    dq = deque()
-    return [i for i, t in enumerate(timestamps) if not _allow(dq, t, N, W)]
+    accepted_times = deque()
+    rejected_indexes = []
+
+    for index in range(len(timestamps)):
+        t = timestamps[index]
+        if not is_allowed(accepted_times, t, N, W):
+            rejected_indexes.append(index)
+
+    return rejected_indexes
 
 
+# Part B: every client has their own limit
 def rejected_per_client(requests, N, W):
-    windows = {}  # client_id -> deque of accepted timestamps
-    out = []
-    for i, (client, t) in enumerate(requests):
-        dq = windows.get(client)
-        if dq is None:
-            dq = windows[client] = deque()
-        if not _allow(dq, t, N, W):
-            out.append(i)
-    return out
+    times_by_client = {}   # maps client_id to that client's accepted times
+    rejected_indexes = []
+
+    for index in range(len(requests)):
+        client_id = requests[index][0]
+        t = requests[index][1]
+
+        # first time we see this client: create an empty deque for them
+        if client_id not in times_by_client:
+            times_by_client[client_id] = deque()
+
+        if not is_allowed(times_by_client[client_id], t, N, W):
+            rejected_indexes.append(index)
+
+    return rejected_indexes
